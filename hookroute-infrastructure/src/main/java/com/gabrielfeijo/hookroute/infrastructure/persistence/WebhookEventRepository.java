@@ -1,5 +1,6 @@
 package com.gabrielfeijo.hookroute.infrastructure.persistence;
 
+import com.gabrielfeijo.hookroute.domain.WebhookEventStatus;
 import java.util.Optional;
 import java.util.UUID;
 import jakarta.persistence.LockModeType;
@@ -16,5 +17,5 @@ public interface WebhookEventRepository extends JpaRepository<WebhookEventEntity
     @Query("select event from WebhookEventEntity event where event.id = :id")
     Optional<WebhookEventEntity> findByIdForUpdate(@Param("id") UUID id);
 
-    long countByStatus(String status);
+    long countByStatus(WebhookEventStatus status);
 }

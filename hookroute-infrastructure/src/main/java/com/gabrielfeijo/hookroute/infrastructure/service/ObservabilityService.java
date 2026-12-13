@@ -1,5 +1,8 @@
 package com.gabrielfeijo.hookroute.infrastructure.service;
 
+import com.gabrielfeijo.hookroute.domain.HealthStatus;
+import com.gabrielfeijo.hookroute.domain.OutboxStatus;
+import com.gabrielfeijo.hookroute.domain.WebhookEventStatus;
 import com.gabrielfeijo.hookroute.infrastructure.config.HookRouteProperties;
 import com.gabrielfeijo.hookroute.infrastructure.persistence.OutboxMessageRepository;
 import com.gabrielfeijo.hookroute.infrastructure.persistence.WebhookEventRepository;
@@ -32,24 +35,25 @@ public class ObservabilityService {
     public Map<String, Object> health() {
         Map<String, Object> database = checkDatabase();
         Map<String, Object> queues = checkRedis();
-        boolean ok = database.get("status").equals("up") && queues.get("status").equals("up");
-        return Map.of("status", ok ? "ok" : "degraded", "checkedAt", clock.instant(),
+        boolean ok = HealthStatus.UP.value().equals(database.get("status"))
+                && HealthStatus.UP.value().equals(queues.get("status"));
+        return Map.of("status", (ok ? HealthStatus.OK : HealthStatus.DEGRADED).value(), "checkedAt", clock.instant(),
                 "checks", Map.of("database", database, "queues", queues));
     }
 
     public Map<String, Object> metrics() {
-        long queued = events.countByStatus("queued");
-        long processing = events.countByStatus("processing");
-        long delivered = events.countByStatus("delivered");
-        long failed = events.countByStatus("failed");
-        long dead = events.countByStatus("dead_lettered");
-        long pendingOutbox = outbox.countByStatus("PENDING");
+        long queued = events.countByStatus(WebhookEventStatus.QUEUED);
+        long processing = events.countByStatus(WebhookEventStatus.PROCESSING);
+        long delivered = events.countByStatus(WebhookEventStatus.DELIVERED);
+        long failed = events.countByStatus(WebhookEventStatus.FAILED);
+        long dead = events.countByStatus(WebhookEventStatus.DEAD_LETTERED);
+        long pendingOutbox = outbox.countByStatus(OutboxStatus.PENDING);
         Map<String, Long> main = queueCounts(queued, processing, delivered, failed + dead, pendingOutbox);
         Map<String, Long> dlq = queueCounts(dead, 0, 0, 0, 0);
         Map<String, Object> byStatus = new LinkedHashMap<>();
-        for (String status : new String[]{"received", "queued", "processing", "delivered", "failed", "dead_lettered"}) {
+        for (WebhookEventStatus status : WebhookEventStatus.values()) {
             long count = events.countByStatus(status);
-            if (count > 0) byStatus.put(status, count);
+            if (count > 0) byStatus.put(status.value(), count);
         }
         return Map.of(
                 "generatedAt", clock.instant(),
@@ -71,15 +75,15 @@ public class ObservabilityService {
     }
 
     private Map<String, Object> checkDatabase() {
-        try { jdbc.queryForObject("SELECT 1", Integer.class); return Map.of("status", "up"); }
-        catch (RuntimeException error) { return Map.of("status", "down", "message", safeMessage(error)); }
+        try { jdbc.queryForObject("SELECT 1", Integer.class); return Map.of("status", HealthStatus.UP.value()); }
+        catch (RuntimeException error) { return Map.of("status", HealthStatus.DOWN.value(), "message", safeMessage(error)); }
     }
 
     private Map<String, Object> checkRedis() {
         try {
             try (var connection = redis.getConnection()) { connection.ping(); }
-            return Map.of("status", "up");
-        } catch (RuntimeException error) { return Map.of("status", "down", "message", safeMessage(error)); }
+            return Map.of("status", HealthStatus.UP.value());
+        } catch (RuntimeException error) { return Map.of("status", HealthStatus.DOWN.value(), "message", safeMessage(error)); }
     }
 
     private String safeMessage(RuntimeException error) {

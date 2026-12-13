@@ -8,7 +8,12 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.gabrielfeijo.hookroute.domain.CircuitState;
+import com.gabrielfeijo.hookroute.domain.EgressMode;
 import com.gabrielfeijo.hookroute.infrastructure.config.HookRouteProperties;
+import com.gabrielfeijo.hookroute.infrastructure.observability.HookRouteMetrics;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.micrometer.observation.ObservationRegistry;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -26,7 +31,8 @@ class EgressServiceTest {
     void simulatesSuccessfulDispatchAndEncodesDestination() {
         var properties = new HookRouteProperties();
         properties.getEgress().setSimulatedLatencyMs(0);
-        var service = new EgressService(HttpClient.newHttpClient(), new ObjectMapper(), properties, Clock.systemUTC());
+        var service = new EgressService(HttpClient.newHttpClient(), new ObjectMapper(), properties, Clock.systemUTC(),
+                ObservationRegistry.NOOP, new HookRouteMetrics(new SimpleMeterRegistry()));
         var payload = new ObjectMapper().readTree("{\"data\":{}}");
 
         var result = service.dispatch("order created", payload, "job", "correlation");
@@ -41,13 +47,14 @@ class EgressServiceTest {
         properties.getEgress().setSimulatedLatencyMs(0);
         properties.getEgress().setCircuitFailureThreshold(2);
         var mapper = new ObjectMapper();
-        var service = new EgressService(HttpClient.newHttpClient(), mapper, properties, Clock.systemUTC());
+        var service = new EgressService(HttpClient.newHttpClient(), mapper, properties, Clock.systemUTC(),
+                ObservationRegistry.NOOP, new HookRouteMetrics(new SimpleMeterRegistry()));
         var payload = mapper.readTree("{\"data\":{\"simulate\":{\"statusCode\":503}}}");
 
         assertThrows(EgressService.EgressException.class, () -> service.dispatch("failed", payload, "job", "c"));
         assertThrows(EgressService.EgressException.class, () -> service.dispatch("failed", payload, "job", "c"));
 
-        assertEquals("open", service.circuitSnapshot(service.destination("failed")).state());
+        assertEquals(CircuitState.OPEN, service.circuitSnapshot(service.destination("failed")).state());
     }
 
     @Test
@@ -55,7 +62,8 @@ class EgressServiceTest {
         var properties = new HookRouteProperties();
         properties.getEgress().setSimulatedLatencyMs(0);
         var mapper = new ObjectMapper();
-        var service = new EgressService(HttpClient.newHttpClient(), mapper, properties, Clock.systemUTC());
+        var service = new EgressService(HttpClient.newHttpClient(), mapper, properties, Clock.systemUTC(),
+                ObservationRegistry.NOOP, new HookRouteMetrics(new SimpleMeterRegistry()));
         var payload = mapper.readTree("{\"data\":{\"simulate\":{\"statusCode\":302}}}");
 
         var result = service.dispatch("redirect", payload, "job", "correlation");
@@ -67,14 +75,15 @@ class EgressServiceTest {
     @SuppressWarnings("unchecked")
     void dispatchesPayloadToConfiguredRealDestination() throws Exception {
         var properties = new HookRouteProperties();
-        properties.getEgress().setMode("real");
+        properties.getEgress().setMode(EgressMode.REAL);
         properties.getEgress().setDestinationBaseUrl("https://receiver.example/hooks/");
         var httpClient = mock(HttpClient.class);
         var response = mock(HttpResponse.class);
         when(response.statusCode()).thenReturn(204);
         when(httpClient.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(response);
         var mapper = new ObjectMapper();
-        var service = new EgressService(httpClient, mapper, properties, Clock.systemUTC());
+        var service = new EgressService(httpClient, mapper, properties, Clock.systemUTC(),
+                ObservationRegistry.NOOP, new HookRouteMetrics(new SimpleMeterRegistry()));
         var payload = mapper.readTree("{\"eventType\":\"order created\",\"data\":{\"orderId\":123}}");
 
         var result = service.dispatch("order created", payload, "job-123", "correlation-123");
@@ -93,11 +102,12 @@ class EgressServiceTest {
     @Test
     void keepsPayloadSimulationOverrideAvailableInRealMode() {
         var properties = new HookRouteProperties();
-        properties.getEgress().setMode("real");
+        properties.getEgress().setMode(EgressMode.REAL);
         properties.getEgress().setSimulatedLatencyMs(0);
         var httpClient = mock(HttpClient.class);
         var mapper = new ObjectMapper();
-        var service = new EgressService(httpClient, mapper, properties, Clock.systemUTC());
+        var service = new EgressService(httpClient, mapper, properties, Clock.systemUTC(),
+                ObservationRegistry.NOOP, new HookRouteMetrics(new SimpleMeterRegistry()));
         var payload = mapper.readTree("{\"data\":{\"simulate\":{\"statusCode\":202}}}");
 
         var result = service.dispatch("order.created", payload, "job", "correlation");
@@ -110,14 +120,15 @@ class EgressServiceTest {
     @SuppressWarnings("unchecked")
     void sendsRealRequestWhenPayloadSimulationOverrideIsDisabled() throws Exception {
         var properties = new HookRouteProperties();
-        properties.getEgress().setMode("real");
+        properties.getEgress().setMode(EgressMode.REAL);
         properties.getEgress().setAllowPayloadSimulation(false);
         var httpClient = mock(HttpClient.class);
         var response = mock(HttpResponse.class);
         when(response.statusCode()).thenReturn(200);
         when(httpClient.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(response);
         var mapper = new ObjectMapper();
-        var service = new EgressService(httpClient, mapper, properties, Clock.systemUTC());
+        var service = new EgressService(httpClient, mapper, properties, Clock.systemUTC(),
+                ObservationRegistry.NOOP, new HookRouteMetrics(new SimpleMeterRegistry()));
 
         service.dispatch("order.created",
                 mapper.readTree("{\"data\":{\"simulate\":{\"statusCode\":202}}}"), "job", "correlation");

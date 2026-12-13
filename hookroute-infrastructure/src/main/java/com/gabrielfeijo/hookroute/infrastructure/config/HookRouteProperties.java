@@ -1,5 +1,6 @@
 package com.gabrielfeijo.hookroute.infrastructure.config;
 
+import com.gabrielfeijo.hookroute.domain.EgressMode;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 @ConfigurationProperties(prefix = "hookroute")
@@ -38,7 +39,7 @@ public class HookRouteProperties {
     }
 
     public static class Egress {
-        private String mode = "simulated";
+        private EgressMode mode = EgressMode.SIMULATED;
         private String destinationBaseUrl = "https://example.com/webhooks";
         private long timeoutMs = 3000;
         private long simulatedLatencyMs = 50;
@@ -46,8 +47,8 @@ public class HookRouteProperties {
         private long circuitOpenMs = 30000;
         private boolean allowPayloadSimulation = true;
 
-        public String getMode() { return mode; }
-        public void setMode(String value) { mode = value; }
+        public EgressMode getMode() { return mode; }
+        public void setMode(EgressMode value) { mode = value; }
         public String getDestinationBaseUrl() { return destinationBaseUrl; }
         public void setDestinationBaseUrl(String value) { destinationBaseUrl = value; }
         public long getTimeoutMs() { return timeoutMs; }

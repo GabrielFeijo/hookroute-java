@@ -2,6 +2,8 @@ server:
   port: ${WORKER_MANAGEMENT_PORT:8081}
   shutdown: graceful
 spring:
+  config:
+    import: classpath:hookroute-observability.yml
   application:
     name: hookroute-worker
   datasource:

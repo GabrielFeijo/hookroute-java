@@ -19,6 +19,12 @@
 - Correlation ID is persisted and propagated to worker and destination.
 - Real egress sends `Idempotency-Key`; delivery remains at-least-once.
 - Worker attempts use a database-backed lease; duplicate and superseded jobs are acknowledged without dispatch.
+- Domain and infrastructure states (`WebhookEventStatus`, `DeliveryAttemptStatus`, `OutboxStatus`, `CircuitState`,
+  `EgressMode`, `HealthStatus`) and telemetry tags are strongly typed enums with JPA `AttributeConverter`s preserving
+  exact wire/database values (`queued`, `processing`, `delivered`, `failed`, `dead_lettered`, `superseded`).
+- Full OpenTelemetry & Grafana LGTM observability: W3C `traceparent` propagation across the transactional outbox into
+  Redis Streams consumer spans, structured JSON + OTLP log export to Loki, OTLP metrics + Tempo span/service-graph
+  metrics to Mimir, and four provisioned Grafana dashboards.
 - Actuator exposes production-oriented readiness, liveness and Prometheus metrics.
 
 The event query payload intentionally excludes the internal attempt and outbox tables to keep the original API contract.

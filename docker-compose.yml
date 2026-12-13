@@ -1,3 +1,13 @@
+name: hookroute-java
+
+x-app-environment: &app-environment
+  SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/hookroute
+  SPRING_DATASOURCE_USERNAME: postgres
+  SPRING_DATASOURCE_PASSWORD: postgres
+  SPRING_DATA_REDIS_URL: redis://redis:6379
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+  HOOKROUTE_ENVIRONMENT: ${HOOKROUTE_ENVIRONMENT:-local}
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -5,7 +15,7 @@ services:
       POSTGRES_DB: hookroute
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
-    ports: ["5432:5432"]
+    ports: ["${POSTGRES_PORT:-5432}:5432"]
     volumes: ["postgres_data:/var/lib/postgresql/data"]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d hookroute"]
@@ -15,7 +25,7 @@ services:
   redis:
     image: redis:7-alpine
     command: ["redis-server", "--appendonly", "yes"]
-    ports: ["6379:6379"]
+    ports: ["${REDIS_PORT:-6379}:6379"]
     volumes: ["redis_data:/data"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
@@ -27,29 +37,109 @@ services:
       context: .
       dockerfile: Dockerfile.api
     environment:
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/hookroute
-      SPRING_DATASOURCE_USERNAME: postgres
-      SPRING_DATASOURCE_PASSWORD: postgres
-      SPRING_DATA_REDIS_URL: redis://redis:6379
-      HOOKROUTE_SECURITY_ADMIN_API_KEY: ${HOOKROUTE_SECURITY_ADMIN_API_KEY:-}
+      <<: *app-environment
+      HOOKROUTE_SECURITY_ADMIN_API_KEY: ${HOOKROUTE_SECURITY_ADMIN_API_KEY:-change-this-local-admin-api-key-0001}
+      HOOKROUTE_SECURITY_WEBHOOK_SECRET: ${HOOKROUTE_SECURITY_WEBHOOK_SECRET:-}
     ports: ["8080:8080"]
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
+      otel-collector: { condition: service_started }
   worker:
     build:
       context: .
       dockerfile: Dockerfile.worker
     environment:
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/hookroute
-      SPRING_DATASOURCE_USERNAME: postgres
-      SPRING_DATASOURCE_PASSWORD: postgres
-      SPRING_DATA_REDIS_URL: redis://redis:6379
-      HOOKROUTE_EGRESS_MODE: simulated
+      <<: *app-environment
+      HOOKROUTE_EGRESS_MODE: ${HOOKROUTE_EGRESS_MODE:-simulated}
+      HOOKROUTE_EGRESS_DESTINATION_BASE_URL: ${HOOKROUTE_EGRESS_DESTINATION_BASE_URL:-https://example.com/webhooks}
+      HOOKROUTE_EGRESS_ALLOW_PAYLOAD_SIMULATION: ${HOOKROUTE_EGRESS_ALLOW_PAYLOAD_SIMULATION:-true}
     ports: ["8081:8081"]
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
+      otel-collector: { condition: service_started }
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.167.0
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes: ["./observability/otel-collector/config.yaml:/etc/otelcol/config.yaml:ro"]
+    ports:
+      - "4317:4317"
+
+      - "4318:4318"
+
+    depends_on: [loki, tempo, mimir]
+  loki:
+    image: grafana/loki:3.6.23
+    command: ["-config.file=/etc/loki/loki.yaml"]
+    volumes:
+      - ./observability/loki/loki.yaml:/etc/loki/loki.yaml:ro
+      - loki_data:/loki
+    ports: ["3100:3100"]
+  tempo:
+    image: grafana/tempo:2.10.11
+    command: ["-config.file=/etc/tempo/tempo.yaml"]
+    user: "0:0"
+    volumes:
+      - ./observability/tempo/tempo.yaml:/etc/tempo/tempo.yaml:ro
+      - tempo_data:/var/tempo
+    ports: ["3200:3200"]
+    depends_on: [mimir]
+  mimir:
+    image: grafana/mimir:2.17.12
+    command: ["-config.file=/etc/mimir/mimir.yaml"]
+    volumes:
+      - ./observability/mimir/mimir.yaml:/etc/mimir/mimir.yaml:ro
+      - mimir_data:/data
+    ports: ["9009:9009"]
+  grafana:
+    image: grafana/grafana:13.3.3-slim
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_USERS_DEFAULT_THEME: dark
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/hookroute-overview.json
+      GF_FEATURE_TOGGLES_ENABLE: traceqlEditor tempoSearch
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    ports: ["3000:3000"]
+    depends_on: [loki, tempo, mimir]
+  redis-exporter:
+    image: oliver006/redis_exporter:v1.99.0-alpine
+    environment:
+      REDIS_ADDR: redis://redis:6379
+      REDIS_EXPORTER_CHECK_STREAMS: webhook-events,webhook-events-dlq
+    depends_on:
+      redis: { condition: service_healthy }
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter:v0.21.1
+    environment:
+      DATA_SOURCE_NAME: postgresql://postgres:postgres@postgres:5432/hookroute?sslmode=disable
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  k6:
+    profiles: ["demo"]
+    image: grafana/k6:1.8.3
+    command: ["run", "/scripts/traffic.js"]
+    environment:
+      BASE_URL: http://api:8080
+      ADMIN_API_KEY: ${HOOKROUTE_SECURITY_ADMIN_API_KEY:-change-this-local-admin-api-key-0001}
+      WEBHOOK_SECRET: ${HOOKROUTE_SECURITY_WEBHOOK_SECRET:-}
+      DURATION: ${K6_DURATION:-3m}
+    volumes: ["./observability/k6:/scripts:ro"]
+    depends_on: [api, worker]
+
 volumes:
   postgres_data:
   redis_data:
+  loki_data:
+  tempo_data:
+  mimir_data:
+  grafana_data:

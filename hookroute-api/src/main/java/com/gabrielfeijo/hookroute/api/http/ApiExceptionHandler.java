@@ -3,6 +3,8 @@ package com.gabrielfeijo.hookroute.api.http;
 import com.gabrielfeijo.hookroute.infrastructure.service.EventReplayService;
 import jakarta.validation.ConstraintViolationException;
 import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -12,6 +14,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 
 @RestControllerAdvice
 public class ApiExceptionHandler {
+    private static final Logger log = LoggerFactory.getLogger(ApiExceptionHandler.class);
     @ExceptionHandler(EventReplayService.EventNotFoundException.class)
     ResponseEntity<Map<String, Object>> notFound() { return error(HttpStatus.NOT_FOUND, "Event not found."); }
 
@@ -37,8 +40,11 @@ public class ApiExceptionHandler {
     }
 
     private ResponseEntity<Map<String, Object>> error(HttpStatus status, String message) {
+        String resolved = message == null ? status.getReasonPhrase() : message;
+        log.atWarn().addKeyValue("statusCode", status.value()).addKeyValue("error", status.getReasonPhrase())
+                .addKeyValue("reason", resolved).log("API request failed validation or lookup");
         return ResponseEntity.status(status).body(Map.of(
-                "statusCode", status.value(), "message", message == null ? status.getReasonPhrase() : message,
+                "statusCode", status.value(), "message", resolved,
                 "error", status.getReasonPhrase()));
     }
 }

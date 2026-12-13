@@ -1,5 +1,6 @@
 package com.gabrielfeijo.hookroute.api.controller;
 
+import com.gabrielfeijo.hookroute.domain.WebhookEventStatus;
 import com.gabrielfeijo.hookroute.infrastructure.service.EventQueryService;
 import com.gabrielfeijo.hookroute.infrastructure.service.EventReplayService;
 import com.gabrielfeijo.hookroute.api.http.ApiBadRequestException;
@@ -7,7 +8,6 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import java.util.Map;
-import java.util.Set;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -22,7 +22,6 @@ import org.springframework.web.bind.annotation.RestController;
 @SecurityRequirement(name = "admin-api-key")
 @ApiResponse(responseCode = "401", description = "Chave administrativa ausente ou inválida.")
 public class EventsController {
-    private static final Set<String> STATUSES = Set.of("received", "queued", "processing", "delivered", "failed", "dead_lettered");
     private final EventQueryService queries;
     private final EventReplayService replay;
 
@@ -39,9 +38,9 @@ public class EventsController {
             @RequestParam(required = false) String jobId,
             @RequestParam(defaultValue = "25") int limit,
             @RequestParam(defaultValue = "0") int offset) {
-        validateStatus(status);
+        var parsedStatus = parseStatus(status);
         validatePage(limit, offset);
-        return queries.list(status, eventType, jobId, limit, offset, false);
+        return queries.list(parsedStatus, eventType, jobId, limit, offset, false);
     }
 
     @GetMapping("/failures")
@@ -68,8 +67,13 @@ public class EventsController {
         return replay.replay(id);
     }
 
-    private void validateStatus(String status) {
-        if (status != null && !STATUSES.contains(status)) throw new ApiBadRequestException("Invalid webhook event status.");
+    private WebhookEventStatus parseStatus(String status) {
+        if (status == null) return null;
+        try {
+            return WebhookEventStatus.fromValue(status);
+        } catch (IllegalArgumentException error) {
+            throw new ApiBadRequestException("Invalid webhook event status.");
+        }
     }
 
     private void validatePage(int limit, int offset) {

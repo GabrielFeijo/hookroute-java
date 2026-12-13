@@ -2,6 +2,7 @@ package com.gabrielfeijo.hookroute.infrastructure.service;
 
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
+import com.gabrielfeijo.hookroute.domain.WebhookEventStatus;
 import com.gabrielfeijo.hookroute.infrastructure.persistence.WebhookEventEntity;
 import com.gabrielfeijo.hookroute.infrastructure.persistence.WebhookEventRepository;
 import jakarta.persistence.EntityManager;
@@ -28,7 +29,7 @@ public class EventQueryService {
     }
 
     @Transactional(readOnly = true)
-    public Map<String, Object> list(String status, String eventType, String jobId, int limit, int offset, boolean failuresOnly) {
+    public Map<String, Object> list(WebhookEventStatus status, String eventType, String jobId, int limit, int offset, boolean failuresOnly) {
         var cb = entityManager.getCriteriaBuilder();
         var itemQuery = cb.createQuery(WebhookEventEntity.class);
         var itemRoot = itemQuery.from(WebhookEventEntity.class);
@@ -52,9 +53,9 @@ public class EventQueryService {
 
     private Predicate[] predicates(jakarta.persistence.criteria.CriteriaBuilder cb,
                                    jakarta.persistence.criteria.Root<WebhookEventEntity> root,
-                                   String status, String eventType, String jobId, boolean failuresOnly) {
+                                   WebhookEventStatus status, String eventType, String jobId, boolean failuresOnly) {
         var predicates = new ArrayList<Predicate>();
-        if (failuresOnly) predicates.add(root.get("status").in("failed", "dead_lettered"));
+        if (failuresOnly) predicates.add(root.get("status").in(WebhookEventStatus.FAILED, WebhookEventStatus.DEAD_LETTERED));
         if (!failuresOnly && status != null) predicates.add(cb.equal(root.get("status"), status));
         if (eventType != null) predicates.add(cb.equal(root.get("eventType"), eventType));
         if (jobId != null) predicates.add(cb.equal(root.get("jobId"), jobId));
@@ -78,7 +79,7 @@ public class EventQueryService {
         response.put("jobId", event.jobId);
         response.put("idempotencyKey", event.idempotencyKey);
         response.put("payload", objectMapper.convertValue(objectMapper.readTree(event.payload), MAP_TYPE));
-        response.put("status", event.status);
+        response.put("status", event.status.value());
         response.put("lastError", event.lastError);
         response.put("createdAt", event.createdAt);
         response.put("updatedAt", event.updatedAt);

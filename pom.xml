@@ -29,6 +29,7 @@
         <springdoc.version>3.2.0</springdoc.version>
         <spring-dotenv.version>5.1.0</spring-dotenv.version>
         <testcontainers.version>2.0.5</testcontainers.version>
+        <otel-instrumentation.version>2.25.0-alpha</otel-instrumentation.version>
         <maven.compiler.parameters>true</maven.compiler.parameters>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     </properties>
