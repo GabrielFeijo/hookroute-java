@@ -10,7 +10,9 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.gabrielfeijo.hookroute.domain.DeliveryAttemptStatus;
 import com.gabrielfeijo.hookroute.domain.DeliveryJob;
+import com.gabrielfeijo.hookroute.domain.WebhookEventStatus;
 import com.gabrielfeijo.hookroute.infrastructure.config.HookRouteProperties;
 import com.gabrielfeijo.hookroute.infrastructure.persistence.DeliveryAttemptEntity;
 import com.gabrielfeijo.hookroute.infrastructure.persistence.DeliveryAttemptRepository;
@@ -60,7 +62,7 @@ class DeliveryLifecycleServiceTest {
     void keepsConcurrentDuplicatePendingWhileAttemptLeaseIsActive() {
         var job = job(1);
         var event = event(job.eventId(), job.jobId());
-        var attempt = attempt(job, "processing");
+        var attempt = attempt(job, DeliveryAttemptStatus.PROCESSING);
         when(events.findByIdForUpdate(job.eventId())).thenReturn(Optional.of(event));
         when(attempts.acquire(any(), any(), any(), any(Integer.class), any(), any())).thenReturn(0);
         when(attempts.findByJobIdAndAttemptNumber(job.jobId(), job.attempt())).thenReturn(Optional.of(attempt));
@@ -78,7 +80,7 @@ class DeliveryLifecycleServiceTest {
         when(events.findByIdForUpdate(job.eventId())).thenReturn(Optional.of(event));
         when(attempts.acquire(any(), any(), any(), any(Integer.class), any(), any())).thenReturn(0);
         when(attempts.findByJobIdAndAttemptNumber(job.jobId(), job.attempt()))
-                .thenReturn(Optional.of(attempt(job, "delivered")));
+                .thenReturn(Optional.of(attempt(job, DeliveryAttemptStatus.DELIVERED)));
 
         var acquisition = lifecycle.begin(job);
 
@@ -97,22 +99,22 @@ class DeliveryLifecycleServiceTest {
 
         assertEquals("order.created", acquisition.workItem().eventType());
         assertFalse(acquisition.retryLater());
-        assertEquals("processing", event.status);
+        assertEquals(WebhookEventStatus.PROCESSING, event.status);
     }
 
     @Test
     void completionOfSupersededJobDoesNotOverwriteReplayState() {
         var job = job(1);
-        var attempt = attempt(job, "processing");
+        var attempt = attempt(job, DeliveryAttemptStatus.PROCESSING);
         var event = event(job.eventId(), UUID.randomUUID());
-        event.status = "queued";
+        event.status = WebhookEventStatus.QUEUED;
         when(attempts.findByJobIdAndAttemptNumber(job.jobId(), job.attempt())).thenReturn(Optional.of(attempt));
         when(events.findByIdForUpdate(job.eventId())).thenReturn(Optional.of(event));
 
         lifecycle.delivered(job, "https://example.test/order.created");
 
-        assertEquals("superseded", attempt.status);
-        assertEquals("queued", event.status);
+        assertEquals(DeliveryAttemptStatus.SUPERSEDED, attempt.status);
+        assertEquals(WebhookEventStatus.QUEUED, event.status);
         verify(outbox, never()).save(any());
     }
 
@@ -126,12 +128,12 @@ class DeliveryLifecycleServiceTest {
         event.jobId = jobId.toString();
         event.eventType = "order.created";
         event.payload = "{\"eventType\":\"order.created\",\"data\":{}}";
-        event.status = "queued";
+        event.status = WebhookEventStatus.QUEUED;
         event.correlationId = "correlation";
         return event;
     }
 
-    private DeliveryAttemptEntity attempt(DeliveryJob job, String status) {
+    private DeliveryAttemptEntity attempt(DeliveryJob job, DeliveryAttemptStatus status) {
         var attempt = new DeliveryAttemptEntity();
         attempt.id = UUID.randomUUID();
         attempt.eventId = job.eventId();

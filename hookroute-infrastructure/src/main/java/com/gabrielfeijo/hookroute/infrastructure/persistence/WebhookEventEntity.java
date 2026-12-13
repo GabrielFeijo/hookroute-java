@@ -1,6 +1,8 @@
 package com.gabrielfeijo.hookroute.infrastructure.persistence;
 
+import com.gabrielfeijo.hookroute.domain.WebhookEventStatus;
 import jakarta.persistence.Column;
+import jakarta.persistence.Convert;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
@@ -19,7 +21,7 @@ public class WebhookEventEntity {
     @Column(name = "job_id") public String jobId;
     @Column(name = "idempotency_key", unique = true) public String idempotencyKey;
     @JdbcTypeCode(SqlTypes.JSON) @Column(columnDefinition = "jsonb", nullable = false) public String payload;
-    @Column(nullable = false) public String status;
+    @Convert(converter = WebhookEventStatusConverter.class) @Column(nullable = false) public WebhookEventStatus status;
     @Column(name = "last_error") public String lastError;
     @Column(name = "correlation_id") public String correlationId;
     @Column(name = "created_at", nullable = false) public Instant createdAt;

@@ -1,5 +1,6 @@
 package com.gabrielfeijo.hookroute.infrastructure.persistence;
 
+import com.gabrielfeijo.hookroute.domain.DeliveryAttemptStatus;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
@@ -16,17 +17,24 @@ public interface DeliveryAttemptRepository extends JpaRepository<DeliveryAttempt
             INSERT INTO event_delivery_attempt
                 (id, event_id, job_id, attempt_number, status, started_at)
             VALUES
-                (:id, :eventId, :jobId, :attemptNumber, 'processing', :startedAt)
+                (:id, :eventId, :jobId, :attemptNumber, :status, :startedAt)
             ON CONFLICT (job_id, attempt_number) DO UPDATE
-            SET status = 'processing', started_at = EXCLUDED.started_at,
+            SET status = :status, started_at = EXCLUDED.started_at,
                 finished_at = NULL, destination = NULL, error = NULL
-            WHERE event_delivery_attempt.status = 'processing'
+            WHERE event_delivery_attempt.status = :status
               AND event_delivery_attempt.started_at <= :leaseExpiredBefore
             """, nativeQuery = true)
-    int acquire(@Param("id") UUID id,
+    int acquireWithStatus(@Param("id") UUID id,
                 @Param("eventId") UUID eventId,
                 @Param("jobId") UUID jobId,
                 @Param("attemptNumber") int attemptNumber,
+                @Param("status") String status,
                 @Param("startedAt") Instant startedAt,
                 @Param("leaseExpiredBefore") Instant leaseExpiredBefore);
+
+    default int acquire(UUID id, UUID eventId, UUID jobId, int attemptNumber, Instant startedAt,
+                        Instant leaseExpiredBefore) {
+        return acquireWithStatus(id, eventId, jobId, attemptNumber, DeliveryAttemptStatus.PROCESSING.value(),
+                startedAt, leaseExpiredBefore);
+    }
 }

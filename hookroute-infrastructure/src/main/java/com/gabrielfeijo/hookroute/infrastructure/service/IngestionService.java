@@ -6,6 +6,7 @@ import tools.jackson.databind.node.ObjectNode;
 import com.gabrielfeijo.hookroute.application.IngestionCommand;
 import com.gabrielfeijo.hookroute.application.IngestionResult;
 import com.gabrielfeijo.hookroute.application.port.IngestionPort;
+import com.gabrielfeijo.hookroute.domain.OutboxStatus;
 import com.gabrielfeijo.hookroute.domain.WebhookEventStatus;
 import com.gabrielfeijo.hookroute.infrastructure.config.HookRouteProperties;
 import com.gabrielfeijo.hookroute.infrastructure.persistence.OutboxMessageEntity;
@@ -72,7 +73,7 @@ public class IngestionService implements IngestionPort {
         event.jobId = jobId.toString();
         event.idempotencyKey = input.idempotencyKey();
         event.payload = payload.toString();
-        event.status = WebhookEventStatus.QUEUED.value();
+        event.status = WebhookEventStatus.QUEUED;
         event.correlationId = command.correlationId();
         event.createdAt = now;
         event.updatedAt = now;
@@ -104,7 +105,7 @@ public class IngestionService implements IngestionPort {
         message.aggregateId = eventId;
         message.streamName = stream;
         message.payload = payload.toString();
-        message.status = "PENDING";
+        message.status = OutboxStatus.PENDING;
         message.attempts = 0;
         message.availableAt = availableAt;
         message.createdAt = clock.instant();

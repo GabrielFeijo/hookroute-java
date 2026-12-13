@@ -43,7 +43,7 @@ public class EventReplayService {
         }
         UUID jobId = UUID.randomUUID();
         event.jobId = jobId.toString();
-        event.status = WebhookEventStatus.QUEUED.value();
+        event.status = WebhookEventStatus.QUEUED;
         event.lastError = null;
         event.updatedAt = clock.instant();
         ((ObjectNode) storedPayload).put("jobId", jobId.toString()).put("receivedAt", clock.instant().toString());

@@ -1,6 +1,7 @@
 package com.gabrielfeijo.hookroute.infrastructure.service;
 
 import tools.jackson.databind.node.ObjectNode;
+import com.gabrielfeijo.hookroute.domain.DeliveryAttemptStatus;
 import com.gabrielfeijo.hookroute.domain.DeliveryJob;
 import com.gabrielfeijo.hookroute.domain.WebhookEventStatus;
 import com.gabrielfeijo.hookroute.infrastructure.config.HookRouteProperties;
@@ -46,7 +47,7 @@ public class DeliveryLifecycleService {
                 now.minusMillis(properties.getQueue().getVisibilityTimeoutMs()));
         if (acquired == 0) return acquisitionAfterConflict(job);
 
-        event.status = WebhookEventStatus.PROCESSING.value();
+        event.status = WebhookEventStatus.PROCESSING;
         event.updatedAt = now;
         var work = new WorkItem(event.eventType, objectMapper.readTree(event.payload), event.correlationId);
         return Acquisition.acquired(work);
@@ -61,10 +62,10 @@ public class DeliveryLifecycleService {
             return;
         }
 
-        attempt.status = "delivered";
+        attempt.status = DeliveryAttemptStatus.DELIVERED;
         attempt.destination = destination;
         attempt.finishedAt = clock.instant();
-        event.status = WebhookEventStatus.DELIVERED.value();
+        event.status = WebhookEventStatus.DELIVERED;
         event.lastError = null;
         event.updatedAt = clock.instant();
     }
@@ -93,12 +94,12 @@ public class DeliveryLifecycleService {
 
     private Acquisition acquisitionAfterConflict(DeliveryJob job) {
         var attempt = attempts.findByJobIdAndAttemptNumber(job.jobId(), job.attempt()).orElseThrow();
-        return "processing".equals(attempt.status) ? Acquisition.busy() : Acquisition.ignored();
+        return attempt.status == DeliveryAttemptStatus.PROCESSING ? Acquisition.busy() : Acquisition.ignored();
     }
 
     private void scheduleRetry(DeliveryJob job, DeliveryAttemptEntity attempt, WebhookEventEntity event) {
-        attempt.status = "failed";
-        event.status = WebhookEventStatus.FAILED.value();
+        attempt.status = DeliveryAttemptStatus.FAILED;
+        event.status = WebhookEventStatus.FAILED;
         ObjectNode envelope = ingestion.envelope(event, job.jobId(), job.attempt() + 1);
         outbox.save(ingestion.newOutbox(event.id, properties.getQueue().getMainStream(), envelope,
                 clock.instant().plusMillis(job.nextBackoffMillis())));
@@ -106,8 +107,8 @@ public class DeliveryLifecycleService {
 
     private void deadLetter(DeliveryJob job, DeliveryAttemptEntity attempt, WebhookEventEntity event,
                             RuntimeException error) {
-        attempt.status = "dead_lettered";
-        event.status = WebhookEventStatus.DEAD_LETTERED.value();
+        attempt.status = DeliveryAttemptStatus.DEAD_LETTERED;
+        event.status = WebhookEventStatus.DEAD_LETTERED;
         ObjectNode envelope = ingestion.envelope(event, job.jobId(), job.attempt());
         envelope.put("failedReason", error.getMessage());
         envelope.put("failedAt", clock.instant().toString());
@@ -124,7 +125,7 @@ public class DeliveryLifecycleService {
     }
 
     private void supersede(DeliveryAttemptEntity attempt, String destination, String error) {
-        attempt.status = "superseded";
+        attempt.status = DeliveryAttemptStatus.SUPERSEDED;
         attempt.destination = destination;
         attempt.error = error;
         attempt.finishedAt = clock.instant();

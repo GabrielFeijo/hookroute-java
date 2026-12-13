@@ -8,6 +8,8 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.gabrielfeijo.hookroute.domain.CircuitState;
+import com.gabrielfeijo.hookroute.domain.EgressMode;
 import com.gabrielfeijo.hookroute.infrastructure.config.HookRouteProperties;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -47,7 +49,7 @@ class EgressServiceTest {
         assertThrows(EgressService.EgressException.class, () -> service.dispatch("failed", payload, "job", "c"));
         assertThrows(EgressService.EgressException.class, () -> service.dispatch("failed", payload, "job", "c"));
 
-        assertEquals("open", service.circuitSnapshot(service.destination("failed")).state());
+        assertEquals(CircuitState.OPEN, service.circuitSnapshot(service.destination("failed")).state());
     }
 
     @Test
@@ -67,7 +69,7 @@ class EgressServiceTest {
     @SuppressWarnings("unchecked")
     void dispatchesPayloadToConfiguredRealDestination() throws Exception {
         var properties = new HookRouteProperties();
-        properties.getEgress().setMode("real");
+        properties.getEgress().setMode(EgressMode.REAL);
         properties.getEgress().setDestinationBaseUrl("https://receiver.example/hooks/");
         var httpClient = mock(HttpClient.class);
         var response = mock(HttpResponse.class);
@@ -93,7 +95,7 @@ class EgressServiceTest {
     @Test
     void keepsPayloadSimulationOverrideAvailableInRealMode() {
         var properties = new HookRouteProperties();
-        properties.getEgress().setMode("real");
+        properties.getEgress().setMode(EgressMode.REAL);
         properties.getEgress().setSimulatedLatencyMs(0);
         var httpClient = mock(HttpClient.class);
         var mapper = new ObjectMapper();
@@ -110,7 +112,7 @@ class EgressServiceTest {
     @SuppressWarnings("unchecked")
     void sendsRealRequestWhenPayloadSimulationOverrideIsDisabled() throws Exception {
         var properties = new HookRouteProperties();
-        properties.getEgress().setMode("real");
+        properties.getEgress().setMode(EgressMode.REAL);
         properties.getEgress().setAllowPayloadSimulation(false);
         var httpClient = mock(HttpClient.class);
         var response = mock(HttpResponse.class);

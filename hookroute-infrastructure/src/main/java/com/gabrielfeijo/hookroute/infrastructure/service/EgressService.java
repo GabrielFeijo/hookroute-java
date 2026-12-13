@@ -2,6 +2,8 @@ package com.gabrielfeijo.hookroute.infrastructure.service;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import com.gabrielfeijo.hookroute.domain.CircuitState;
+import com.gabrielfeijo.hookroute.domain.EgressMode;
 import com.gabrielfeijo.hookroute.infrastructure.config.HookRouteProperties;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -32,10 +34,10 @@ public class EgressService {
     public DispatchResult dispatch(String eventType, JsonNode payload, String jobId, String correlationId) {
         String destination = destination(eventType);
         Circuit circuit = circuits.computeIfAbsent(destination, ignored -> new Circuit());
-        String initialState;
+        CircuitState initialState;
         synchronized (circuit) {
-            if (circuit.state.equals("open") && circuit.openedUntil <= clock.millis()) circuit.state = "half_open";
-            if (circuit.state.equals("open")) throw new EgressException("Circuit breaker is open for " + destination);
+            if (circuit.state == CircuitState.OPEN && circuit.openedUntil <= clock.millis()) circuit.state = CircuitState.HALF_OPEN;
+            if (circuit.state == CircuitState.OPEN) throw new EgressException("Circuit breaker is open for " + destination);
             initialState = circuit.state;
         }
         long startedAt = clock.millis();
@@ -43,7 +45,7 @@ public class EgressService {
             int statusCode = dispatchPayload(destination, payload, jobId, correlationId);
             requireSuccessfulStatus(statusCode);
             synchronized (circuit) {
-                circuit.state = "closed";
+                circuit.state = CircuitState.CLOSED;
                 circuit.failures = 0;
                 circuit.openedUntil = 0;
             }
@@ -52,7 +54,7 @@ public class EgressService {
             synchronized (circuit) {
                 circuit.failures++;
                 if (circuit.failures >= properties.getCircuitFailureThreshold()) {
-                    circuit.state = "open";
+                    circuit.state = CircuitState.OPEN;
                     circuit.openedUntil = clock.millis() + properties.getCircuitOpenMs();
                 }
             }
@@ -76,7 +78,7 @@ public class EgressService {
     public CircuitSnapshot circuitSnapshot(String destination) {
         Circuit circuit = circuits.computeIfAbsent(destination, ignored -> new Circuit());
         synchronized (circuit) {
-            if (circuit.state.equals("open") && circuit.openedUntil <= clock.millis()) circuit.state = "half_open";
+            if (circuit.state == CircuitState.OPEN && circuit.openedUntil <= clock.millis()) circuit.state = CircuitState.HALF_OPEN;
             return new CircuitSnapshot(circuit.state, circuit.failures,
                     circuit.openedUntil > clock.millis() ? java.time.Instant.ofEpochMilli(circuit.openedUntil).toString() : null);
         }
@@ -87,7 +89,7 @@ public class EgressService {
         boolean requestedSimulation = properties.isAllowPayloadSimulation() && simulation.isObject()
                 && ((simulation.path("statusCode").isNumber() && simulation.path("statusCode").asInt() != 0)
                 || (simulation.path("delayMs").isNumber() && simulation.path("delayMs").asLong() != 0));
-        if (!"real".equals(properties.getMode()) || requestedSimulation) return dispatchSimulated(payload);
+        if (properties.getMode() != EgressMode.REAL || requestedSimulation) return dispatchSimulated(payload);
 
         try {
             var request = HttpRequest.newBuilder(URI.create(destination))
@@ -132,13 +134,13 @@ public class EgressService {
     }
 
     private static final class Circuit {
-        String state = "closed";
+        CircuitState state = CircuitState.CLOSED;
         int failures;
         long openedUntil;
     }
 
-    public record DispatchResult(String destination, int statusCode, long durationMs, String circuitState) {}
-    public record CircuitSnapshot(String state, int consecutiveFailures, String openedUntil) {}
+    public record DispatchResult(String destination, int statusCode, long durationMs, CircuitState circuitState) {}
+    public record CircuitSnapshot(CircuitState state, int consecutiveFailures, String openedUntil) {}
     public static class EgressException extends RuntimeException {
         public EgressException(String message) { super(message); }
         public EgressException(String message, Throwable cause) { super(message, cause); }

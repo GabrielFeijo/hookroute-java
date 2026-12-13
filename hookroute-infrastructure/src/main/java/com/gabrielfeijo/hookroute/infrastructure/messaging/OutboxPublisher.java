@@ -1,5 +1,6 @@
 package com.gabrielfeijo.hookroute.infrastructure.messaging;
 
+import com.gabrielfeijo.hookroute.domain.OutboxStatus;
 import com.gabrielfeijo.hookroute.infrastructure.persistence.OutboxMessageRepository;
 import java.time.Clock;
 import java.util.Map;
@@ -30,12 +31,12 @@ public class OutboxPublisher {
     @Scheduled(fixedDelayString = "${hookroute.outbox.poll-delay-ms:200}")
     @Transactional
     public void publishDue() {
-        for (var message : outbox.lockDue(clock.instant(), PageRequest.of(0, 50))) {
+        for (var message : outbox.lockDue(OutboxStatus.PENDING, clock.instant(), PageRequest.of(0, 50))) {
             try {
                 redis.opsForStream().add(StreamRecords.string(Map.of(
                         "messageId", message.id.toString(),
                         "body", message.payload)).withStreamKey(message.streamName));
-                message.status = "PUBLISHED";
+                message.status = OutboxStatus.PUBLISHED;
                 message.publishedAt = clock.instant();
                 message.lastError = null;
             } catch (RuntimeException error) {
