@@ -10,13 +10,20 @@ import com.gabrielfeijo.hookroute.infrastructure.persistence.DeliveryAttemptRepo
 import com.gabrielfeijo.hookroute.infrastructure.persistence.OutboxMessageRepository;
 import com.gabrielfeijo.hookroute.infrastructure.persistence.WebhookEventEntity;
 import com.gabrielfeijo.hookroute.infrastructure.persistence.WebhookEventRepository;
+import com.gabrielfeijo.hookroute.infrastructure.observability.DeadLetterReason;
+import com.gabrielfeijo.hookroute.infrastructure.observability.DeliveryOutcome;
+import com.gabrielfeijo.hookroute.infrastructure.observability.HookRouteMetrics;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class DeliveryLifecycleService {
+    private static final Logger log = LoggerFactory.getLogger(DeliveryLifecycleService.class);
     private final WebhookEventRepository events;
     private final DeliveryAttemptRepository attempts;
     private final OutboxMessageRepository outbox;
@@ -24,10 +31,12 @@ public class DeliveryLifecycleService {
     private final HookRouteProperties properties;
     private final Clock clock;
     private final tools.jackson.databind.ObjectMapper objectMapper;
+    private final HookRouteMetrics metrics;
 
     public DeliveryLifecycleService(WebhookEventRepository events, DeliveryAttemptRepository attempts,
                                     OutboxMessageRepository outbox, IngestionService ingestion,
-                                    HookRouteProperties properties, Clock clock, tools.jackson.databind.ObjectMapper objectMapper) {
+                                    HookRouteProperties properties, Clock clock, tools.jackson.databind.ObjectMapper objectMapper,
+                                    HookRouteMetrics metrics) {
         this.events = events;
         this.attempts = attempts;
         this.outbox = outbox;
@@ -35,6 +44,7 @@ public class DeliveryLifecycleService {
         this.properties = properties;
         this.clock = clock;
         this.objectMapper = objectMapper;
+        this.metrics = metrics;
     }
 
     @Transactional
@@ -58,7 +68,7 @@ public class DeliveryLifecycleService {
         var attempt = attempts.findByJobIdAndAttemptNumber(job.jobId(), job.attempt()).orElseThrow();
         var event = findEventForUpdate(job.eventId());
         if (!isCurrentJob(event, job)) {
-            supersede(attempt, destination, null);
+            supersede(job, attempt, destination, null);
             return;
         }
 
@@ -68,6 +78,12 @@ public class DeliveryLifecycleService {
         event.status = WebhookEventStatus.DELIVERED;
         event.lastError = null;
         event.updatedAt = clock.instant();
+        metrics.deliveryAttempt(DeliveryOutcome.DELIVERED, job.attempt());
+        metrics.endToEnd(Duration.between(event.createdAt, event.updatedAt));
+        log.atInfo().addKeyValue("eventId", job.eventId()).addKeyValue("jobId", job.jobId())
+                .addKeyValue("attempt", job.attempt()).addKeyValue("destination", destination)
+                .addKeyValue("outcome", DeliveryOutcome.DELIVERED.tag())
+                .log("Webhook delivered");
     }
 
     @Transactional
@@ -75,7 +91,7 @@ public class DeliveryLifecycleService {
         var attempt = attempts.findByJobIdAndAttemptNumber(job.jobId(), job.attempt()).orElseThrow();
         var event = findEventForUpdate(job.eventId());
         if (!isCurrentJob(event, job)) {
-            supersede(attempt, destination, error.getMessage());
+            supersede(job, attempt, destination, error.getMessage());
             return;
         }
 
@@ -103,6 +119,12 @@ public class DeliveryLifecycleService {
         ObjectNode envelope = ingestion.envelope(event, job.jobId(), job.attempt() + 1);
         outbox.save(ingestion.newOutbox(event.id, properties.getQueue().getMainStream(), envelope,
                 clock.instant().plusMillis(job.nextBackoffMillis())));
+        metrics.deliveryAttempt(DeliveryOutcome.RETRY_SCHEDULED, job.attempt());
+        log.atWarn().addKeyValue("eventId", job.eventId()).addKeyValue("jobId", job.jobId())
+                .addKeyValue("attempt", job.attempt()).addKeyValue("nextAttempt", job.attempt() + 1)
+                .addKeyValue("backoffMs", job.nextBackoffMillis()).addKeyValue("error", event.lastError)
+                .addKeyValue("outcome", DeliveryOutcome.RETRY_SCHEDULED.tag())
+                .log("Delivery failed; retry scheduled");
     }
 
     private void deadLetter(DeliveryJob job, DeliveryAttemptEntity attempt, WebhookEventEntity event,
@@ -113,6 +135,12 @@ public class DeliveryLifecycleService {
         envelope.put("failedReason", error.getMessage());
         envelope.put("failedAt", clock.instant().toString());
         outbox.save(ingestion.newOutbox(event.id, properties.getQueue().getDeadLetterStream(), envelope, clock.instant()));
+        metrics.deliveryAttempt(DeliveryOutcome.DEAD_LETTERED, job.attempt());
+        metrics.deadLettered(DeadLetterReason.MAX_ATTEMPTS_EXHAUSTED);
+        log.atError().addKeyValue("eventId", job.eventId()).addKeyValue("jobId", job.jobId())
+                .addKeyValue("attempt", job.attempt()).addKeyValue("error", error.getMessage())
+                .addKeyValue("outcome", DeliveryOutcome.DEAD_LETTERED.tag())
+                .log("Delivery attempts exhausted; event dead-lettered");
     }
 
     private WebhookEventEntity findEventForUpdate(UUID eventId) {
@@ -124,7 +152,11 @@ public class DeliveryLifecycleService {
         return job.jobId().toString().equals(event.jobId);
     }
 
-    private void supersede(DeliveryAttemptEntity attempt, String destination, String error) {
+    private void supersede(DeliveryJob job, DeliveryAttemptEntity attempt, String destination, String error) {
+        metrics.deliveryAttempt(DeliveryOutcome.SUPERSEDED, job.attempt());
+        log.atInfo().addKeyValue("eventId", job.eventId()).addKeyValue("jobId", job.jobId())
+                .addKeyValue("attempt", job.attempt()).addKeyValue("outcome", DeliveryOutcome.SUPERSEDED.tag())
+                .log("Delivery result discarded; job superseded by a replay");
         attempt.status = DeliveryAttemptStatus.SUPERSEDED;
         attempt.destination = destination;
         attempt.error = error;

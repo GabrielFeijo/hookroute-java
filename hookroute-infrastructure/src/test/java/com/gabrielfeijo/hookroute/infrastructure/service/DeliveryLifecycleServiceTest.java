@@ -14,6 +14,8 @@ import com.gabrielfeijo.hookroute.domain.DeliveryAttemptStatus;
 import com.gabrielfeijo.hookroute.domain.DeliveryJob;
 import com.gabrielfeijo.hookroute.domain.WebhookEventStatus;
 import com.gabrielfeijo.hookroute.infrastructure.config.HookRouteProperties;
+import com.gabrielfeijo.hookroute.infrastructure.observability.HookRouteMetrics;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import com.gabrielfeijo.hookroute.infrastructure.persistence.DeliveryAttemptEntity;
 import com.gabrielfeijo.hookroute.infrastructure.persistence.DeliveryAttemptRepository;
 import com.gabrielfeijo.hookroute.infrastructure.persistence.OutboxMessageRepository;
@@ -37,12 +39,14 @@ class DeliveryLifecycleServiceTest {
     private final IngestionService ingestion = mock(IngestionService.class);
     private final HookRouteProperties properties = new HookRouteProperties();
     private final ObjectMapper objectMapper = new ObjectMapper();
+    private final SimpleMeterRegistry meters = new SimpleMeterRegistry();
+    private final HookRouteMetrics metrics = new HookRouteMetrics(meters);
     private DeliveryLifecycleService lifecycle;
 
     @BeforeEach
     void setUp() {
         lifecycle = new DeliveryLifecycleService(events, attempts, outbox, ingestion, properties,
-                Clock.fixed(NOW, ZoneOffset.UTC), objectMapper);
+                Clock.fixed(NOW, ZoneOffset.UTC), objectMapper, metrics);
     }
 
     @Test

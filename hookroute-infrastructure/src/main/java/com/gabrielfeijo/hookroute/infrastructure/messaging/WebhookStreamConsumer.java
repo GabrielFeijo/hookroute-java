@@ -3,8 +3,16 @@ package com.gabrielfeijo.hookroute.infrastructure.messaging;
 import tools.jackson.databind.ObjectMapper;
 import com.gabrielfeijo.hookroute.domain.DeliveryJob;
 import com.gabrielfeijo.hookroute.infrastructure.config.HookRouteProperties;
+import com.gabrielfeijo.hookroute.infrastructure.observability.ConsumeOutcome;
+import com.gabrielfeijo.hookroute.infrastructure.observability.DeadLetterReason;
+import com.gabrielfeijo.hookroute.infrastructure.observability.HookRouteMetrics;
 import com.gabrielfeijo.hookroute.infrastructure.service.DeliveryLifecycleService;
 import com.gabrielfeijo.hookroute.infrastructure.service.EgressService;
+import com.gabrielfeijo.hookroute.infrastructure.service.IngestionService;
+import io.micrometer.observation.Observation;
+import io.micrometer.observation.ObservationRegistry;
+import io.micrometer.observation.transport.Kind;
+import io.micrometer.observation.transport.ReceiverContext;
 import jakarta.annotation.PostConstruct;
 import java.util.List;
 import java.util.Map;
@@ -12,6 +20,7 @@ import java.util.UUID;
 import java.time.Duration;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.data.redis.RedisSystemException;
 import org.springframework.data.redis.connection.stream.Consumer;
@@ -34,15 +43,20 @@ public class WebhookStreamConsumer {
     private final DeliveryLifecycleService lifecycle;
     private final EgressService egress;
     private final HookRouteProperties.Queue queue;
+    private final ObservationRegistry observations;
+    private final HookRouteMetrics metrics;
 
     public WebhookStreamConsumer(StringRedisTemplate redis, ObjectMapper objectMapper,
                                  DeliveryLifecycleService lifecycle, EgressService egress,
-                                 HookRouteProperties properties) {
+                                 HookRouteProperties properties, ObservationRegistry observations,
+                                 HookRouteMetrics metrics) {
         this.redis = redis;
         this.objectMapper = objectMapper;
         this.lifecycle = lifecycle;
         this.egress = egress;
         this.queue = properties.getQueue();
+        this.observations = observations;
+        this.metrics = metrics;
     }
 
     @PostConstruct
@@ -52,7 +66,8 @@ public class WebhookStreamConsumer {
         } catch (RedisSystemException error) {
             Throwable root = org.springframework.core.NestedExceptionUtils.getMostSpecificCause(error);
             if (root.getMessage() == null || !root.getMessage().contains("BUSYGROUP")) {
-                log.warn("Could not initialize Redis consumer group; it will be retried while polling", error);
+                log.atWarn().addKeyValue("stream", queue.getMainStream()).addKeyValue("group", queue.getConsumerGroup())
+                        .setCause(error).log("Could not initialize Redis consumer group; it will be retried while polling");
             }
         }
     }
@@ -64,7 +79,8 @@ public class WebhookStreamConsumer {
             if (records == null) return;
             for (var record : records) process(record);
         } catch (RuntimeException error) {
-            log.warn("Redis stream polling failed", error);
+            log.atWarn().addKeyValue("stream", queue.getMainStream()).setCause(error)
+                    .log("Redis stream polling failed");
         }
     }
 
@@ -87,55 +103,98 @@ public class WebhookStreamConsumer {
                     Duration.ofMillis(queue.getVisibilityTimeoutMs()), ids);
             if (claimed != null) for (var record : claimed) process(record);
         } catch (RuntimeException error) {
-            log.warn("Redis pending-message recovery failed", error);
+            log.atWarn().addKeyValue("stream", queue.getMainStream()).setCause(error)
+                    .log("Redis pending-message recovery failed");
         }
     }
 
     void process(MapRecord<String, Object, Object> record) {
-        DeliveryJob job;
+        Envelope envelope;
         try {
-            job = parse(record);
+            envelope = parse(record);
         } catch (Exception error) {
             deadLetterMalformed(record, error);
             return;
         }
+        var job = envelope.job();
 
-        try {
-            var acquisition = lifecycle.begin(job);
-            if (acquisition.retryLater()) {
-                return;
-            }
-            if (acquisition.workItem() != null) {
-                deliver(job, acquisition.workItem());
-            }
-            acknowledge(record);
+        var receiver = new ReceiverContext<Map<String, String>>((carrier, key) -> carrier.get(key), Kind.CONSUMER);
+        receiver.setCarrier(envelope.traceHeaders());
+        receiver.setRemoteServiceName("hookroute-api");
+        var observation = Observation.createNotStarted("hookroute.consume", () -> receiver, observations)
+                .contextualName("consume webhook-event")
+                .lowCardinalityKeyValue("outcome", ConsumeOutcome.UNKNOWN.tag())
+                .lowCardinalityKeyValue("attempt", Integer.toString(job.attempt()))
+                .highCardinalityKeyValue("job.id", job.jobId().toString())
+                .highCardinalityKeyValue("event.id", job.eventId().toString())
+                .highCardinalityKeyValue("stream.record.id", record.getId().getValue())
+                .start();
+        try (var ignored = observation.openScope();
+             var jobMdc = MDC.putCloseable("jobId", job.jobId().toString());
+             var eventMdc = MDC.putCloseable("eventId", job.eventId().toString());
+             var attemptMdc = MDC.putCloseable("attempt", Integer.toString(job.attempt()));
+             var correlationMdc = MDC.putCloseable("correlationId", job.correlationId() == null ? "" : job.correlationId())) {
+            handle(record, job, observation);
         } catch (RuntimeException error) {
-            log.warn("Redis message processing failed; leaving it pending for retry recordId={}", record.getId(), error);
+            observation.lowCardinalityKeyValue("outcome", ConsumeOutcome.ERROR.tag());
+            observation.error(error);
+            log.atWarn().addKeyValue("recordId", record.getId().getValue()).setCause(error)
+                    .log("Redis message processing failed; leaving it pending for retry");
+        } finally {
+            observation.stop();
         }
     }
 
-    private DeliveryJob parse(MapRecord<String, Object, Object> record) {
+    private void handle(MapRecord<String, Object, Object> record, DeliveryJob job, Observation observation) {
+        var acquisition = lifecycle.begin(job);
+        if (acquisition.retryLater()) {
+            observation.lowCardinalityKeyValue("outcome", ConsumeOutcome.BUSY.tag());
+            log.atDebug().addKeyValue("recordId", record.getId().getValue())
+                    .log("Attempt is held by another worker; leaving message pending");
+            return;
+        }
+        if (acquisition.workItem() != null) {
+            log.atInfo().addKeyValue("eventType", acquisition.workItem().eventType())
+                    .log("Delivery attempt started");
+            observation.highCardinalityKeyValue("event.type", acquisition.workItem().eventType());
+            boolean delivered = deliver(job, acquisition.workItem());
+            observation.lowCardinalityKeyValue("outcome", (delivered ? ConsumeOutcome.DELIVERED : ConsumeOutcome.FAILED).tag());
+        } else {
+            observation.lowCardinalityKeyValue("outcome", ConsumeOutcome.IGNORED.tag());
+        }
+        acknowledge(record);
+    }
+
+    private Envelope parse(MapRecord<String, Object, Object> record) {
         Object rawBody = record.getValue().get("body");
         var envelope = objectMapper.readTree(String.valueOf(rawBody));
-        return new DeliveryJob(
+        var job = new DeliveryJob(
                 UUID.fromString(envelope.path("jobId").asString()),
                 UUID.fromString(envelope.path("eventId").asString()),
                 envelope.path("attempt").asInt(),
                 envelope.path("correlationId").asString(null));
+        String traceparent = envelope.path(IngestionService.TRACEPARENT_FIELD).asString(null);
+        return new Envelope(job, traceparent == null ? Map.of() : Map.of(IngestionService.TRACEPARENT_FIELD, traceparent));
     }
 
-    private void deliver(DeliveryJob job, DeliveryLifecycleService.WorkItem work) {
+    private record Envelope(DeliveryJob job, Map<String, String> traceHeaders) {}
+
+    private boolean deliver(DeliveryJob job, DeliveryLifecycleService.WorkItem work) {
         String destination = egress.destination(work.eventType());
         try {
             egress.dispatch(work.eventType(), work.payload(), job.jobId().toString(), work.correlationId());
             lifecycle.delivered(job, destination);
+            return true;
         } catch (EgressService.EgressException error) {
             lifecycle.failed(job, destination, error);
+            return false;
         }
     }
 
     private void deadLetterMalformed(MapRecord<String, Object, Object> record, Exception error) {
-        log.error("Malformed Redis message recordId={}", record.getId(), error);
+        metrics.deadLettered(DeadLetterReason.MALFORMED_MESSAGE);
+        log.atError().addKeyValue("recordId", record.getId().getValue()).setCause(error)
+                .log("Malformed Redis message moved to dead-letter stream");
         redis.opsForStream().add(StreamRecords.string(Map.of(
                 "originalRecordId", record.getId().getValue(),
                 "failedReason", error.getMessage() == null ? "Unknown failure" : error.getMessage(),
