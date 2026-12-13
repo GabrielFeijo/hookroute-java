@@ -1,34 +1,43 @@
-# 🚀 HookRoute Java - Backend de Webhooks Assíncronos
+# 🚀 HookRoute Java - Motor Assíncrono de Webhooks com Observabilidade LGTM
 
-> Backend Spring Boot para ingestão, roteamento, auditoria e entrega assíncrona de webhooks com PostgreSQL, transactional outbox, Redis Streams, replay operacional, DLQ e observabilidade.
+> Backend Spring Boot para ingestão, roteamento, auditoria e entrega assíncrona de webhooks com PostgreSQL, transactional outbox, Redis Streams, replay operacional, DLQ, logs estruturados, OpenTelemetry ponta a ponta e stack completa **Grafana LGTM** (Loki, Grafana, Tempo e Mimir).
 
 [![Java](https://img.shields.io/badge/Java-21-orange?logo=openjdk)](https://openjdk.org/projects/jdk/21/)
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.1-brightgreen?logo=springboot)](https://spring.io/projects/spring-boot)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-blue?logo=postgresql)](https://www.postgresql.org/)
 [![Redis](https://img.shields.io/badge/Redis-7-red?logo=redis)](https://redis.io/)
-[![Maven](https://img.shields.io/badge/Maven-3.9-C71A36?logo=apachemaven)](https://maven.apache.org/)
+[![OpenTelemetry](https://img.shields.io/badge/OpenTelemetry-OTLP-blueviolet?logo=opentelemetry)](https://opentelemetry.io/)
+[![Grafana LGTM](https://img.shields.io/badge/Grafana-LGTM-F46800?logo=grafana)](https://grafana.com/)
 [![Docker](https://img.shields.io/badge/Docker-Compose-blue?logo=docker)](https://www.docker.com/)
 
 ## 📋 Sobre o Projeto
 
 O **HookRoute Java** recebe webhooks com baixa latência, persiste o evento e sua mensagem de outbox na mesma transação e responde com `202 Accepted`. A publicação no Redis e toda entrega externa são executadas por um worker independente, mantendo a API de ingestão desacoplada do processamento pesado.
 
-Esta implementação preserva o contrato público do [HookRoute NestJS](https://github.com/GabrielFeijo/hookroute) e explora recursos do ecossistema Java para oferecer uma arquitetura modular, resiliente e operacionalmente segura.
+Esta implementação preserva 100% do contrato público do [HookRoute NestJS](https://github.com/GabrielFeijo/hookroute) e eleva a engenharia para nível de produção com:
+- **Domínio fortemente tipado com Enums** (`WebhookEventStatus`, `DeliveryAttemptStatus`, `OutboxStatus`, `CircuitState`, `EgressMode`, `HealthStatus` e enums de telemetria de cardinalidade controlada), eliminando strings mágicas e preservando a representação wire/SQL via `AttributeConverter`s JPA.
+- **Logs super estruturados** em JSON (formato Logstash/ECS no console) enriquecidos com SLF4J fluent key-values (`eventId`, `jobId`, `attempt`, `correlationId`, `outcome`, `destination`) e exportados via **OpenTelemetry Logback Appender** para o **Grafana Loki** com metadados estruturados e correlação direta Log ↔ Trace.
+- **Distributed Tracing ponta a ponta** com propagação W3C `traceparent` persistida no envelope do transactional outbox, conectando o `POST /api/ingestion/webhooks` da API ao `consume webhook-event` e `egress dispatch` do worker em um único trace no **Grafana Tempo** (com geração automática de Service Graph e métricas RED).
+- **Métricas de negócio, runtime e infraestrutura** exportadas via OTLP para o **Grafana Mimir** (junto com exporters de PostgreSQL, Redis e auto-monitoramento do stack LGTM) e visualizadas em **4 dashboards Grafana pré-provisionados**.
 
 ---
 
-## 🌐 Demonstração Local
+## 🌐 Serviços e Portas Locais
 
 | Serviço | URL | Descrição |
 | --- | --- | --- |
+| **Grafana (LGTM)** | [localhost:3000](http://localhost:3000) | Dashboards pré-provisionados (`admin` / `admin` ou leitura anônima) |
 | **API** | [localhost:8080/api](http://localhost:8080/api) | Prefixo principal da API HookRoute |
-| **Swagger** | [localhost:8080/docs](http://localhost:8080/docs) | Documentação OpenAPI interativa |
+| **Swagger / OpenAPI** | [localhost:8080/docs](http://localhost:8080/docs) | Documentação OpenAPI interativa |
 | **Health Check** | [localhost:8080/api/health](http://localhost:8080/api/health) | Saúde do PostgreSQL e Redis |
-| **Métricas** | [localhost:8080/api/metrics](http://localhost:8080/api/metrics) | Contadores protegidos por API key administrativa |
-| **Prometheus** | [localhost:8080/actuator/prometheus](http://localhost:8080/actuator/prometheus) | Métricas técnicas da API |
-| **Worker Health** | [localhost:8081/actuator/health](http://localhost:8081/actuator/health) | Saúde do processo worker |
-| **PostgreSQL** | `localhost:5432` | Persistência local via Docker Compose |
-| **Redis** | `localhost:6379` | Streams e consumer groups locais |
+| **Métricas da API** | [localhost:8080/api/metrics](http://localhost:8080/api/metrics) | Contadores operacionais protegidos por `x-admin-api-key` |
+| **Prometheus (API)** | [localhost:8080/actuator/prometheus](http://localhost:8080/actuator/prometheus) | Endpoint Prometheus do Actuator da API |
+| **Worker Health** | [localhost:8081/actuator/health](http://localhost:8081/actuator/health) | Saúde e probes do processo worker |
+| **OTel Collector** | `localhost:4317` / `localhost:4318` | Recepção OTLP gRPC e HTTP (traces, métricas e logs) |
+| **Loki / Tempo / Mimir** | `3100` / `3200` / `9009` | Backends de logs, traces distribuídos e séries temporais |
+| **PostgreSQL / Redis** | `localhost:5432` / `localhost:6379` | Persistência transacional e Redis Streams |
+
+> **Dica (Linux com Docker Desktop instalado):** para rodar diretamente no daemon Docker nativo do Linux (`/var/run/docker.sock`) sem passar pela VM QEMU do Docker Desktop, selecione o contexto padrão com `docker context use default`. Se a porta `5432` já estiver ocupada no host por outro banco local, defina `POSTGRES_PORT=55432 docker compose up -d --build`.
 
 ---
 
@@ -36,68 +45,77 @@ Esta implementação preserva o contrato público do [HookRoute NestJS](https://
 
 ### Pré-requisitos
 
-Certifique-se de ter instalado:
+- [Java 21](https://adoptium.net/) (para execução fora do Docker)
+- [Docker](https://www.docker.com/get-started) e [Docker Compose](https://docs.docker.com/compose/)
 
-- [Java](https://adoptium.net/) 21
-- [Docker](https://www.docker.com/get-started)
-- [Docker Compose](https://docs.docker.com/compose/)
+### 1. Stack completa + Observabilidade LGTM via Docker
 
-O Maven 3.9 é obtido automaticamente pelo Maven Wrapper incluído no repositório.
+```bash
+# Subir PostgreSQL, Redis, API, Worker, OTel Collector, Loki, Tempo, Mimir, Exporters e Grafana
+docker compose up -d --build
+```
 
-### Execução completa com Docker
+Abra o **Command Center** diretamente em [http://localhost:3000/d/hookroute-overview/hookroute-command-center](http://localhost:3000/d/hookroute-overview/hookroute-command-center) e o **Swagger** em [http://localhost:8080/docs](http://localhost:8080/docs).
 
-1. **Clone o repositório**
+### 2. Gerar tráfego realista com k6 para alimentar os dashboards
 
-   ```bash
-   git clone https://github.com/GabrielFeijo/hookroute-java.git
-   cd hookroute-java
-   ```
+O perfil `demo` dispara cenários simultâneos (entregas saudáveis, destinos lentos, falhas `503`/`422`/timeout com retries exponenciais e DLQ, abertura de circuit breaker, duplicatas idempotentes, payloads inválidos e replays operacionais):
 
-2. **Construa e inicie todos os serviços**
+```bash
+K6_DURATION=2m docker compose --profile demo run --rm k6
+```
 
-   ```bash
-   docker compose up --build
-   ```
+### 3. Execução híbrida para desenvolvimento
 
-3. **Acesse a documentação**
+```bash
+cp .env.example .env
+docker compose up -d postgres redis loki tempo mimir otel-collector grafana redis-exporter postgres-exporter
+./mvnw clean install
+./mvnw -pl hookroute-api -am spring-boot:run
+./mvnw -pl hookroute-worker -am spring-boot:run
+```
 
-   Abra [http://localhost:8080/docs](http://localhost:8080/docs) no navegador.
+---
 
-As imagens executam API e worker como usuário não-root. PostgreSQL e Redis usam volumes persistentes e health checks antes da inicialização das aplicações.
+## 📊 Arquitetura de Observabilidade (OpenTelemetry + Grafana LGTM)
 
-### Execução para desenvolvimento
+```text
+                       ┌────────────────────┐
+   Webhook HTTP POST ──▶   hookroute-api    │──┐
+                       └─────────┬──────────┘  │
+                                 │ TX única    │ OTLP/HTTP (4318)
+                                 ▼             │ Traces + Metrics + Logs
+                       ┌────────────────────┐  │
+                       │     PostgreSQL     │  │
+                       │ event + outbox     │  │
+                       │ (+ traceparent)    │  │
+                       └─────────┬──────────┘  │
+                                 │             ▼
+                       ┌─────────▼──────────┐  ┌─────────────────────────┐
+                       │  hookroute-worker  │──▶ OpenTelemetry Collector │
+                       │ outbox -> Redis -> │  └──┬─────────┬─────────┬──┘
+                       │ lease -> egress    │     │         │         │
+                       └─────────┬──────────┘     ▼         ▼         ▼
+                                 │             ┌──────┐ ┌───────┐ ┌───────┐
+                                 ▼             │ Loki │ │ Tempo │ │ Mimir │
+                         External Webhook      └──┬───┘ └───┬───┘ └───▲───┘
+                           Destination            │         │span RED │
+                                                  │         └─────────┤
+                                                  └─────────┬─────────┘
+                                                            ▼
+                                                       ┌─────────┐
+                                                       │ Grafana │
+                                                       └─────────┘
+```
 
-1. **Crie a configuração local**
+### Dashboards Pré-Provisionados (pasta `HookRoute` no Grafana)
 
-   ```bash
-   cp .env.example .env
-   ```
+1. **`HookRoute · Command Center` (`/d/hookroute-overview/hookroute-command-center`)** — Home padrão do Grafana. Exibe KPIs de SLO (throughput de ingestão, taxa de sucesso de entrega, p95 de ingestão e p95 end-to-end, mensagens em DLQ, eventos em voo, estado do circuit breaker, backlog e idade do outbox, ratio de duplicatas, rejeições HMAC e erros nos logs), séries temporais por etapa do pipeline, heatmap de processamento do worker, traces lentos/com erro e stream de alertas/erros.
+2. **`HookRoute · Logs Explorer` (`/d/hookroute-logs/hookroute-logs-explorer`)** — Exploração de logs estruturados no Loki com filtros por serviço, severidade, `eventId`, `jobId`, `correlationId` e busca textual livre, distribuição por `outcome` e atalho clicável `TraceID` para abrir o trace correspondente no Tempo.
+3. **`HookRoute · Traces & Service Map` (`/d/hookroute-traces/hookroute-traces-service-map`)** — Grafo de serviços (`nodeGraph`) construído automaticamente pelo `metrics_generator` do Tempo, métricas RED por operação (`http post`, `enqueue webhook-event`, `consume webhook-event`, `egress dispatch`) e tabelas TraceQL para inspeção da cascata `API → Outbox → Worker → Egress`.
+4. **`HookRoute · JVM & Infrastructure` (`/d/hookroute-infra/hookroute-jvm-infrastructure`)** — Saúde das JVMs (heap, non-heap, buffers, pausas de GC, threads virtuais/plataforma, CPU), pools HikariCP, latência Lettuce/Redis, métricas de PostgreSQL (`pg_stat_database`, conexões, tuplas), Redis Streams/consumer groups e saúde interna do próprio stack LGTM.
 
-   O Spring Dotenv carrega esse arquivo automaticamente; não use `source .env`.
-
-2. **Suba somente a infraestrutura**
-
-   ```bash
-   docker compose up -d postgres redis
-   ```
-
-3. **Compile, execute os testes e instale os módulos**
-
-   ```bash
-   ./mvnw clean install
-   ```
-
-4. **Inicie a API e o worker em terminais separados**
-
-   ```bash
-   ./mvnw -pl hookroute-api -am spring-boot:run
-   ```
-
-   ```bash
-   ./mvnw -pl hookroute-worker -am spring-boot:run
-   ```
-
-O Flyway aplica automaticamente as migrations na inicialização. O Hibernate opera com `ddl-auto=validate` e nunca cria ou altera o schema implicitamente.
+Os dashboards são mantidos como código em `observability/grafana/tools/generate_dashboards.py` e validados contra o Grafana em execução via `python3 observability/grafana/tools/verify_dashboards.py`.
 
 ---
 
@@ -105,81 +123,39 @@ O Flyway aplica automaticamente as migrations na inicialização. O Hibernate op
 
 ```text
 hookroute-java/
-├── hookroute-domain/                  # Regras e tipos puros de domínio
-│   └── src/main/java/.../domain/
+├── hookroute-domain/                  # Regras e enums puros de domínio (zero Spring/JPA/Redis/HTTP)
+│   └── src/main/java/.../domain/      # DeliveryJob, WebhookPayload, WebhookEventStatus, CircuitState, ...
 │
 ├── hookroute-application/             # Casos de uso e portas da aplicação
 │   └── src/main/java/.../application/
 │
-├── hookroute-infrastructure/          # JPA, Flyway, Redis, outbox e egress
+├── hookroute-infrastructure/          # JPA, Flyway, Redis, outbox, egress e observabilidade OTel
 │   ├── src/main/java/.../infrastructure/
-│   │   ├── config/                    # Configurações tipadas e beans
-│   │   ├── messaging/                 # Publisher do outbox e consumer Redis
-│   │   ├── persistence/               # Entidades e repositories JPA
-│   │   └── service/                   # Ingestão, lifecycle, replay e egress
-│   └── src/main/resources/db/migration/
+│   │   ├── config/                    # Configurações tipadas (HookRouteProperties) e beans
+│   │   ├── messaging/                 # OutboxPublisher e WebhookStreamConsumer (com contexto W3C)
+│   │   ├── observability/             # HookRouteMetrics, PipelineGaugeCollector, OTel Logback e enums de tags
+│   │   ├── persistence/               # Entidades, AttributeConverters e repositories JPA
+│   │   └── service/                   # Ingestão, lifecycle, replay, consultas e egress com circuit breaker
+│   └── src/main/resources/            # Flyway migrations, logback-spring.xml e hookroute-observability.yml
 │
-├── hookroute-api/                     # Aplicação HTTP, DTOs e OpenAPI
-│   └── src/main/java/.../api/
-│       ├── controller/                # Ingestão, eventos e observabilidade
-│       ├── dto/                       # Contratos públicos validados
-│       └── http/                      # HMAC, correlation ID e erros
-│
-├── hookroute-worker/                  # Processo dedicado de publicação e entrega
-├── docker-compose.yml                 # PostgreSQL, Redis, API e worker
-├── Dockerfile.api                     # Imagem não-root da API
-├── Dockerfile.worker                  # Imagem não-root do worker
-├── pom.xml                            # Agregador Maven multi-módulo
-└── README.md
-```
-
-### Módulos Maven
-
-| Módulo | Responsabilidade |
-| --- | --- |
-| `hookroute-domain` | Modela payload, status e job de entrega sem depender de Spring, JPA, Redis ou HTTP. |
-| `hookroute-application` | Define comandos, resultados e portas dos casos de uso. |
-| `hookroute-infrastructure` | Implementa persistência, outbox, mensageria, lifecycle, replay, observabilidade e egress. |
-| `hookroute-api` | Expõe os endpoints REST, valida DTOs, processa HMAC e publica o OpenAPI. |
-| `hookroute-worker` | Inicializa o publisher do outbox e o consumidor que realiza as entregas. |
-
----
-
-## 🧱 Arquitetura
-
-```text
-Client / Webhook Provider
-        |
-        v
-Ingestion API
-        |
-        |  transação única
-        v
-PostgreSQL: webhook_event + outbox_message
-        |
-        v
-Outbox Publisher
-        |
-        v
-Redis Streams / Consumer Group
-        |
-        v
-Worker + Delivery Lease
-        |
-        v
-Egress + Circuit Breaker
-        |
-        v
-External Destination
+├── hookroute-api/                     # Aplicação HTTP, DTOs, filtros HMAC/API key/correlation e OpenAPI
+├── hookroute-worker/                  # Processo dedicado de publicação do outbox, consumo e entrega
+├── observability/                     # Stack LGTM completa como código
+│   ├── grafana/                       # Provisioning (datasources correlacionados) + dashboards + gerador/validador
+│   ├── loki/                          # Configuração Loki 3 (OTLP nativo + structured metadata)
+│   ├── tempo/                         # Configuração Tempo (OTLP + metrics-generator -> Mimir)
+│   ├── mimir/                         # Configuração Mimir (OTLP + exemplars + resource attributes promovidos)
+│   ├── otel-collector/                # Pipelines de traces, métricas e logs + filtro de ruído de polling
+│   └── k6/                            # Gerador de carga mista realista com suporte a assinatura HMAC
+├── docker-compose.yml                 # Stack completa (aplicação + infraestrutura + LGTM + perfil demo k6)
+├── Dockerfile.api                     # Imagem multi-stage não-root da API (Java 21)
+├── Dockerfile.worker                  # Imagem multi-stage não-root do worker (Java 21)
+└── pom.xml                            # Agregador Maven multi-módulo
 ```
 
 ---
 
-## 🔧 Configuração da aplicação
-
-API e worker usam o `springboot4-dotenv`. Durante o desenvolvimento, a biblioteca adiciona o `.env` da raiz como um `PropertySource` do Spring; não é necessário exportar o arquivo no shell. Copie `.env.example` para `.env` e ajuste apenas a cópia local, que permanece ignorada pelo Git.
-
-Exemplos de sobrescrita para produção:
+## 🔧 Configuração para Produção
 
 ```bash
 export SPRING_DATASOURCE_URL=jdbc:postgresql://database:5432/hookroute
@@ -191,6 +167,8 @@ export HOOKROUTE_SECURITY_WEBHOOK_SECRET=replace-with-at-least-32-random-charact
 export HOOKROUTE_SECURITY_ADMIN_API_KEY=replace-with-at-least-32-random-characters
 export HOOKROUTE_EGRESS_MODE=real
 export HOOKROUTE_EGRESS_ALLOW_PAYLOAD_SIMULATION=false
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
+export HOOKROUTE_ENVIRONMENT=production
 ```
 
 ---
@@ -198,23 +176,17 @@ export HOOKROUTE_EGRESS_ALLOW_PAYLOAD_SIMULATION=false
 ## 📝 Comandos Disponíveis
 
 ```bash
-# Build e qualidade
+# Build e testes
 ./mvnw clean verify
-./mvnw test
-./mvnw package
 
-# Execução local
-./mvnw -pl hookroute-api -am spring-boot:run
-./mvnw -pl hookroute-worker -am spring-boot:run
+# Stack completa no Docker (aplicação + Grafana LGTM)
+docker compose up -d --build
+docker compose ps
 
-# Infraestrutura
-docker compose up -d postgres redis
-docker compose logs -f api worker
-docker compose down
+# Tráfego realista de demonstração (k6)
+K6_DURATION=2m docker compose --profile demo run --rm k6
 
-# Stack completa
-docker compose up --build
-docker compose config
+# Regerar e validar 100% das queries dos dashboards contra o Grafana ativo
+python3 observability/grafana/tools/generate_dashboards.py
+python3 observability/grafana/tools/verify_dashboards.py
 ```
-
-O pipeline de CI executa `./mvnw --batch-mode clean verify`, valida o Compose e constrói separadamente as imagens da API e do worker.

@@ -17,6 +17,10 @@
 - [x] TASK-14 Unit and contract-focused tests
 - [x] TASK-15 CI and dependency update automation
 - [x] TASK-16 Contract parity documentation
+- [x] TASK-17 Typed domain and observability enums replacing magic strings
+- [x] TASK-18 Structured logs (Logstash JSON + SLF4J fluent key-values + OpenTelemetry Logback appender)
+- [x] TASK-19 End-to-end OpenTelemetry (traces across API -> outbox -> Redis -> worker -> egress, OTLP metrics & logs)
+- [x] TASK-20 Full Grafana LGTM stack (Loki, Grafana, Tempo, Mimir, OTel Collector, exporters, k6 demo, 4 dashboards)
 
-Future production hardening should add distributed tracing export, authenticated operational endpoints, Redis pending
-message auto-claim tuning under load, and sustained performance tests in an environment representative of production.
+Future production hardening should add authenticated operational scraping in multi-tenant clusters, Redis pending
+message auto-claim tuning under extreme concurrency, and sustained capacity tests in production-like hardware.
